@@ -48,19 +48,32 @@
     .links { margin-top: 16px; padding-top: 14px; border-top: 1px solid #e2e8f0; display: flex; gap: 14px; flex-wrap: wrap; font-size: 13px; }
     .links a, .links button { background: none; border: none; padding: 0; font: inherit; color: #0284c7; text-decoration: none; font-weight: 600; cursor: pointer; }
     .modal-overlay {
-      position: fixed; inset: 0; background: rgba(15,23,42,.55); z-index: 200; padding: 20px;
-      display: flex; align-items: center; justify-content: center;
+      position: fixed; inset: 0; background: rgba(15,23,42,.58); z-index: 200; padding: 16px;
+      display: flex; align-items: center; justify-content: center; overflow-y: auto;
       opacity: 0; visibility: hidden; transition: all .2s;
     }
     .modal-overlay.show { opacity: 1; visibility: visible; }
     .modal-box {
-      background: #fff; border-radius: 20px; padding: 24px; width: 100%; max-width: 340px;
-      text-align: center; box-shadow: 0 20px 50px rgba(15,23,42,.35);
+      background: #fff; border-radius: 22px; padding: 22px; width: 100%; max-width: 480px;
+      text-align: center; box-shadow: 0 20px 50px rgba(15,23,42,.35); max-height: 92vh; overflow-y: auto;
     }
-    .modal-box h3 { font-size: 17px; color: #0f172a; margin-bottom: 6px; }
-    .modal-box .qr-url { font-size: 12px; color: #64748b; word-break: break-all; margin-bottom: 14px; }
-    .modal-box img { width: 220px; height: 220px; border-radius: 14px; border: 1px solid #e2e8f0; padding: 8px; background: #fff; }
-    .modal-actions { display: flex; gap: 10px; margin-top: 16px; }
+    .modal-box h3 { font-size: 17px; color: #0f172a; margin-bottom: 4px; }
+    .modal-box .qr-url { font-size: 12px; color: #64748b; word-break: break-all; margin-bottom: 12px; }
+    .qr-tabs { display: flex; gap: 6px; justify-content: center; flex-wrap: wrap; margin-bottom: 12px; }
+    .qr-tab {
+      border: 1.5px solid #cbd5e1; background: #f8fafc; color: #334155; border-radius: 10px;
+      padding: 6px 11px; font-size: 12px; font-weight: 600; cursor: pointer; transition: all .15s;
+    }
+    .qr-tab.active { border-color: #0284c7; background: #e0f2fe; color: #0369a1; }
+    .qr-stage {
+      background: #f1f5f9; border-radius: 16px; padding: 14px;
+      display: flex; align-items: center; justify-content: center; min-height: 240px;
+    }
+    .qr-stage canvas { max-width: 100%; max-height: 300px; height: auto; border-radius: 10px; box-shadow: 0 8px 24px rgba(15,23,42,.15); }
+    .qr-meta { font-size: 12px; color: #475569; margin-top: 10px; font-weight: 600; }
+    .qr-note { margin-top: 10px; }
+    .qr-note input { text-align: center; padding: 8px 12px; font-size: 13px; }
+    .modal-actions { display: flex; gap: 10px; margin-top: 14px; }
     .toast {
       position: fixed; top: 18px; left: 50%; z-index: 100;
       transform: translateX(-50%) translateY(-90px); opacity: 0; transition: all .3s;
@@ -204,12 +217,19 @@
 
   <div id="qrModal" class="modal-overlay" onclick="if(event.target===this)closeQR()">
     <div class="modal-box">
-      <h3>📱 当前挪车二维码</h3>
+      <h3>📱 挪车二维码打印卡片</h3>
       <div id="qrUrl" class="qr-url"></div>
-      <img id="qrImg" alt="挪车二维码">
+      <div id="qrTabs" class="qr-tabs"></div>
+      <div class="qr-stage">
+        <canvas id="qrCanvas"></canvas>
+      </div>
+      <div id="qrMeta" class="qr-meta"></div>
+      <div class="qr-note">
+        <input id="qrNote" type="text" value="临时停靠 · 请多关照" placeholder="自定义卡片标语" oninput="renderQR()">
+      </div>
       <div class="modal-actions">
-        <a id="qrDownload" href="/api/admin/qrcode" download="movecar-qrcode.png" class="btn btn-primary" style="text-decoration:none;font-size:14px;padding:11px">⬇️ 下载 PNG</a>
-        <button type="button" class="btn btn-ghost" style="flex:1;padding:11px;font-size:14px" onclick="closeQR()">关闭</button>
+        <button type="button" class="btn btn-primary" style="font-size:14px;padding:11px" onclick="downloadQR()">⬇️ 下载高清 PNG</button>
+        <button type="button" class="btn btn-ghost" style="flex:0 0 88px;padding:11px;font-size:14px" onclick="closeQR()">关闭</button>
       </div>
     </div>
   </div>
@@ -259,14 +279,280 @@
     }
 
     let savedPublicUrl = '';
+    let qrImage = null;
+    let qrStyleIndex = 0;
+
+    const QR_STYLES = [
+      { id: 'minimal', name: '极简白卡', wMM: 90,  hMM: 120, w: 1063, h: 1417 },
+      { id: 'darkgold', name: '暗夜黑金', wMM: 90,  hMM: 120, w: 1063, h: 1417 },
+      { id: 'ocean',    name: '活力横牌', wMM: 140, hMM: 90,  w: 1654, h: 1063 },
+      { id: 'warning',  name: '警示黄黑', wMM: 140, hMM: 90,  w: 1654, h: 1063 },
+      { id: 'fresh',    name: '清新方卡', wMM: 100, hMM: 100, w: 1181, h: 1181 }
+    ];
+
+    function rrect(ctx, x, y, w, h, r) {
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, h, r);
+    }
+
+    function drawQRBox(ctx, x, y, size, r) {
+      ctx.save();
+      ctx.fillStyle = '#ffffff';
+      rrect(ctx, x, y, size, size, r);
+      ctx.fill();
+      const pad = Math.round(size * 0.055);
+      ctx.drawImage(qrImage, x + pad, y + pad, size - pad * 2, size - pad * 2);
+      ctx.restore();
+    }
+
+    function renderQR() {
+      if (!qrImage) return;
+      const st = QR_STYLES[qrStyleIndex];
+      const note = ($('qrNote').value || '临时停靠 · 请多关照').trim();
+      const canvas = $('qrCanvas');
+      canvas.width = st.w;
+      canvas.height = st.h;
+      const ctx = canvas.getContext('2d');
+      const W = st.w, H = st.h;
+      const font = '"PingFang SC","Microsoft YaHei",-apple-system,BlinkMacSystemFont,sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      if (st.id === 'minimal') {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, W, H);
+        ctx.strokeStyle = '#e2e8f0';
+        ctx.lineWidth = 10;
+        rrect(ctx, 36, 36, W - 72, H - 72, 48);
+        ctx.stroke();
+
+        ctx.fillStyle = '#e0f2fe';
+        rrect(ctx, W / 2 - 170, 108, 340, 74, 37);
+        ctx.fill();
+        ctx.fillStyle = '#0369a1';
+        ctx.font = `700 38px ${font}`;
+        ctx.fillText('MOVE CAR', W / 2, 146);
+
+        ctx.fillStyle = '#0f172a';
+        ctx.font = `800 68px ${font}`;
+        ctx.fillText('扫码通知车主挪车', W / 2, 265);
+        ctx.fillStyle = '#64748b';
+        ctx.font = `500 38px ${font}`;
+        ctx.fillText(note, W / 2, 342);
+
+        const qSize = 680;
+        ctx.save();
+        ctx.shadowColor = 'rgba(15,23,42,0.10)';
+        ctx.shadowBlur = 32;
+        ctx.shadowOffsetY = 10;
+        drawQRBox(ctx, (W - qSize) / 2, 415, qSize, 42);
+        ctx.restore();
+        ctx.strokeStyle = '#e2e8f0';
+        ctx.lineWidth = 4;
+        rrect(ctx, (W - qSize) / 2, 415, qSize, qSize, 42);
+        ctx.stroke();
+
+        ctx.fillStyle = '#334155';
+        ctx.font = `600 40px ${font}`;
+        ctx.fillText('微信 / 手机相机扫一扫', W / 2, 1195);
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = `500 32px ${font}`;
+        ctx.fillText('一键通知车主 · 保护双方隐私', W / 2, 1268);
+      } else if (st.id === 'darkgold') {
+        const g = ctx.createLinearGradient(0, 0, W, H);
+        g.addColorStop(0, '#0b1120');
+        g.addColorStop(1, '#1e293b');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, W, H);
+
+        ctx.strokeStyle = '#d4af37';
+        ctx.lineWidth = 8;
+        rrect(ctx, 38, 38, W - 76, H - 76, 44);
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(212,175,55,0.35)';
+        ctx.lineWidth = 3;
+        rrect(ctx, 60, 60, W - 120, H - 120, 32);
+        ctx.stroke();
+
+        ctx.fillStyle = '#f5d061';
+        ctx.font = `800 72px ${font}`;
+        ctx.fillText('挪车请扫码', W / 2, 185);
+        ctx.fillStyle = '#cbd5e1';
+        ctx.font = `500 38px ${font}`;
+        ctx.fillText(note, W / 2, 272);
+
+        const qSize = 680;
+        drawQRBox(ctx, (W - qSize) / 2, 360, qSize, 36);
+        ctx.strokeStyle = '#d4af37';
+        ctx.lineWidth = 5;
+        rrect(ctx, (W - qSize) / 2, 360, qSize, qSize, 36);
+        ctx.stroke();
+
+        ctx.fillStyle = '#f5d061';
+        ctx.font = `700 40px ${font}`;
+        ctx.fillText('SCAN TO NOTIFY OWNER', W / 2, 1150);
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = `500 34px ${font}`;
+        ctx.fillText('扫码即时通知 · 车主马上赶来', W / 2, 1235);
+      } else if (st.id === 'ocean') {
+        const g = ctx.createLinearGradient(0, 0, W, H);
+        g.addColorStop(0, '#0093E9');
+        g.addColorStop(1, '#80D0C7');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, W, H);
+
+        ctx.fillStyle = 'rgba(255,255,255,0.14)';
+        ctx.beginPath(); ctx.arc(160, 140, 260, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(W - 120, H - 90, 220, 0, Math.PI * 2); ctx.fill();
+
+        ctx.textAlign = 'left';
+        ctx.fillStyle = 'rgba(255,255,255,0.22)';
+        rrect(ctx, 96, 120, 260, 74, 37);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.font = `700 38px ${font}`;
+        ctx.fillText('🚗 挪车码', 132, 158);
+
+        ctx.font = `800 94px ${font}`;
+        ctx.fillText('扫码通知', 96, 330);
+        ctx.fillText('车主挪车', 96, 452);
+
+        ctx.fillStyle = 'rgba(255,255,255,0.92)';
+        ctx.font = `600 44px ${font}`;
+        ctx.fillText(note, 96, 595);
+
+        ctx.fillStyle = 'rgba(255,255,255,0.85)';
+        ctx.font = `500 36px ${font}`;
+        ctx.fillText('微信 / 手机相机扫一扫右侧二维码', 96, 730);
+        ctx.fillText('无需拨打电话 · 保护双方隐私', 96, 795);
+
+        const qSize = 760;
+        ctx.save();
+        ctx.shadowColor = 'rgba(0,70,120,0.25)';
+        ctx.shadowBlur = 40;
+        ctx.shadowOffsetY = 14;
+        drawQRBox(ctx, W - qSize - 92, (H - qSize) / 2, qSize, 48);
+        ctx.restore();
+      } else if (st.id === 'warning') {
+        ctx.fillStyle = '#18181b';
+        ctx.fillRect(0, 0, W, H);
+
+        // 顶部与底部黄黑警示斜纹条
+        const stripeH = 74;
+        for (const sy of [0, H - stripeH]) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(0, sy, W, stripeH);
+          ctx.clip();
+          ctx.fillStyle = '#facc15';
+          ctx.fillRect(0, sy, W, stripeH);
+          ctx.fillStyle = '#18181b';
+          for (let x = -stripeH; x < W + stripeH; x += 96) {
+            ctx.beginPath();
+            ctx.moveTo(x, sy);
+            ctx.lineTo(x + 48, sy);
+            ctx.lineTo(x, sy + stripeH);
+            ctx.lineTo(x - 48, sy + stripeH);
+            ctx.closePath();
+            ctx.fill();
+          }
+          ctx.restore();
+        }
+
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#facc15';
+        ctx.font = `900 104px ${font}`;
+        ctx.fillText('挪车请扫码', 96, 305);
+
+        ctx.fillStyle = '#ffffff';
+        ctx.font = `700 48px ${font}`;
+        ctx.fillText(note, 96, 445);
+
+        ctx.fillStyle = '#facc15';
+        rrect(ctx, 96, 540, 560, 86, 18);
+        ctx.fill();
+        ctx.fillStyle = '#18181b';
+        ctx.font = `800 40px ${font}`;
+        ctx.fillText('⚡ 一键强提醒 · 马上就来', 132, 584);
+
+        ctx.fillStyle = '#a1a1aa';
+        ctx.font = `500 34px ${font}`;
+        ctx.fillText('SCAN QR CODE TO NOTIFY DRIVER', 96, 735);
+
+        const qSize = 710;
+        drawQRBox(ctx, W - qSize - 92, (H - qSize) / 2, qSize, 32);
+        ctx.strokeStyle = '#facc15';
+        ctx.lineWidth = 8;
+        rrect(ctx, W - qSize - 92, (H - qSize) / 2, qSize, qSize, 32);
+        ctx.stroke();
+      } else {
+        // fresh: 100 x 100 mm 清新方卡
+        ctx.fillStyle = '#faf8f5';
+        ctx.fillRect(0, 0, W, H);
+        ctx.strokeStyle = '#a7f3d0';
+        ctx.lineWidth = 14;
+        rrect(ctx, 36, 36, W - 72, H - 72, 64);
+        ctx.stroke();
+
+        ctx.fillStyle = '#065f46';
+        ctx.font = `800 66px ${font}`;
+        ctx.fillText('扫码通知挪车', W / 2, 150);
+        ctx.fillStyle = '#059669';
+        ctx.font = `600 36px ${font}`;
+        ctx.fillText(note, W / 2, 228);
+
+        const qSize = 650;
+        drawQRBox(ctx, (W - qSize) / 2, 290, qSize, 44);
+        ctx.strokeStyle = '#6ee7b7';
+        ctx.lineWidth = 6;
+        rrect(ctx, (W - qSize) / 2, 290, qSize, qSize, 44);
+        ctx.stroke();
+
+        ctx.fillStyle = '#047857';
+        ctx.font = `600 36px ${font}`;
+        ctx.fillText('🌿 扫一扫 · 马上过来移车', W / 2, 1045);
+      }
+
+      $('qrMeta').textContent = `建议打印尺寸：宽 ${st.wMM} mm × 高 ${st.hMM} mm（300 DPI · ${st.w} × ${st.h} px）`;
+    }
+
+    function buildQRTabs() {
+      const box = $('qrTabs');
+      box.textContent = '';
+      QR_STYLES.forEach((st, i) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'qr-tab' + (i === qrStyleIndex ? ' active' : '');
+        b.textContent = `${st.name} ${st.wMM}×${st.hMM}mm`;
+        b.onclick = () => {
+          qrStyleIndex = i;
+          buildQRTabs();
+          renderQR();
+        };
+        box.appendChild(b);
+      });
+    }
+
+    function downloadQR() {
+      const st = QR_STYLES[qrStyleIndex];
+      const a = document.createElement('a');
+      a.download = `movecar-${st.id}-${st.wMM}x${st.hMM}mm.png`;
+      a.href = $('qrCanvas').toDataURL('image/png');
+      a.click();
+    }
 
     function openQR() {
       const target = (savedPublicUrl ? savedPublicUrl.replace(/\/+$/, '') : location.origin) + '/';
       $('qrUrl').textContent = target;
-      const src = '/api/admin/qrcode?t=' + Date.now();
-      $('qrImg').src = src;
-      $('qrDownload').href = src;
+      buildQRTabs();
       $('qrModal').classList.add('show');
+      const img = new Image();
+      img.onload = () => {
+        qrImage = img;
+        renderQR();
+      };
+      img.onerror = () => toast('❌ 加载二维码失败');
+      img.src = '/api/admin/qrcode?t=' + Date.now();
     }
 
     function closeQR() {
