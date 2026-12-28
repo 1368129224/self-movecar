@@ -1,7 +1,10 @@
 package main
 
 import (
+	"crypto/rand"
+	"crypto/subtle"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,10 +12,11 @@ import (
 	"io"
 	"log"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
-	"strconv"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -22,21 +26,160 @@ import (
 var webFS embed.FS
 
 const (
-	statusTTL = 10 * time.Minute
-	locTTL    = 60 * time.Minute
+	statusTTL  = 10 * time.Minute
+	locTTL     = 60 * time.Minute
+	sessionTTL = 24 * time.Hour
+	cookieName = "movecar_admin"
 )
 
-type Config struct {
-	Port         string
-	BarkURLs     []string
-	BarkGroup    string
-	BarkLevel    string
-	BarkSound    string
-	BarkCall     string
-	BarkIcon     string
-	PhoneNumber  string
-	PublicURL    string
-	DelaySeconds int
+type Settings struct {
+	BarkURL      string `json:"barkUrl"`
+	PublicURL    string `json:"publicUrl"`
+	PhoneNumber  string `json:"phoneNumber"`
+	DelaySeconds int    `json:"delaySeconds"`
+	BarkGroup    string `json:"barkGroup"`
+	BarkLevel    string `json:"barkLevel"`
+	BarkSound    string `json:"barkSound"`
+	BarkCall     bool   `json:"barkCall"`
+	BarkIcon     string `json:"barkIcon"`
+}
+
+func defaultSettings() Settings {
+	return Settings{
+		DelaySeconds: 30,
+		BarkGroup:    "MoveCar",
+		BarkLevel:    "critical",
+		BarkSound:    "minuet",
+		BarkCall:     true,
+		BarkIcon:     "https://cdn-icons-png.flaticon.com/512/741/741407.png",
+	}
+}
+
+func normalizeSettings(s Settings) Settings {
+	s.BarkURL = strings.TrimSpace(s.BarkURL)
+	s.PublicURL = strings.TrimRight(strings.TrimSpace(s.PublicURL), "/")
+	s.PhoneNumber = strings.TrimSpace(s.PhoneNumber)
+	s.BarkGroup = strings.TrimSpace(s.BarkGroup)
+	s.BarkSound = strings.TrimSpace(s.BarkSound)
+	s.BarkIcon = strings.TrimSpace(s.BarkIcon)
+	if s.DelaySeconds < 0 {
+		s.DelaySeconds = 0
+	}
+	switch strings.TrimSpace(s.BarkLevel) {
+	case "", "active", "timeSensitive", "passive", "critical":
+		s.BarkLevel = strings.TrimSpace(s.BarkLevel)
+	default:
+		s.BarkLevel = "critical"
+	}
+	return s
+}
+
+func (s Settings) barkEndpoints() []string {
+	var out []string
+	for _, u := range strings.Split(s.BarkURL, ",") {
+		if u = strings.TrimRight(strings.TrimSpace(u), "/"); u != "" {
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+type SettingsStore struct {
+	mu   sync.RWMutex
+	path string
+	cur  Settings
+}
+
+func newSettingsStore(dataDir string) *SettingsStore {
+	st := &SettingsStore{
+		path: filepath.Join(dataDir, "config.json"),
+		cur:  defaultSettings(),
+	}
+	if raw, err := os.ReadFile(st.path); err == nil {
+		s := defaultSettings()
+		if err := json.Unmarshal(raw, &s); err != nil {
+			log.Printf("warn: invalid %s, using defaults: %v", st.path, err)
+		} else {
+			st.cur = normalizeSettings(s)
+		}
+	}
+	return st
+}
+
+func (s *SettingsStore) Get() Settings {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.cur
+}
+
+func (s *SettingsStore) Save(next Settings) error {
+	next = normalizeSettings(next)
+	raw, err := json.MarshalIndent(next, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
+		return err
+	}
+	tmp := s.path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, s.path); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.cur = next
+	s.mu.Unlock()
+	return nil
+}
+
+type SessionStore struct {
+	mu       sync.Mutex
+	sessions map[string]time.Time
+}
+
+func newSessionStore() *SessionStore {
+	return &SessionStore{sessions: make(map[string]time.Time)}
+}
+
+func (s *SessionStore) Create() (string, error) {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	tok := hex.EncodeToString(buf)
+	now := time.Now()
+	s.mu.Lock()
+	for k, exp := range s.sessions {
+		if now.After(exp) {
+			delete(s.sessions, k)
+		}
+	}
+	s.sessions[tok] = now.Add(sessionTTL)
+	s.mu.Unlock()
+	return tok, nil
+}
+
+func (s *SessionStore) Valid(tok string) bool {
+	if tok == "" {
+		return false
+	}
+	now := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	exp, ok := s.sessions[tok]
+	if !ok || now.After(exp) {
+		delete(s.sessions, tok)
+		return false
+	}
+	return true
+}
+
+func (s *SessionStore) Delete(tok string) {
+	s.mu.Lock()
+	delete(s.sessions, tok)
+	s.mu.Unlock()
 }
 
 type Coord struct {
@@ -68,31 +211,6 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
-}
-
-func loadConfig() Config {
-	delay, err := strconv.Atoi(envOr("DELAY_SECONDS", "30"))
-	if err != nil || delay < 0 {
-		delay = 30
-	}
-	var barkURLs []string
-	for _, u := range strings.Split(os.Getenv("BARK_URL"), ",") {
-		if u = strings.TrimRight(strings.TrimSpace(u), "/"); u != "" {
-			barkURLs = append(barkURLs, u)
-		}
-	}
-	return Config{
-		Port:         envOr("PORT", "8080"),
-		BarkURLs:     barkURLs,
-		BarkGroup:    envOr("BARK_GROUP", "MoveCar"),
-		BarkLevel:    envOr("BARK_LEVEL", "critical"),
-		BarkSound:    envOr("BARK_SOUND", "minuet"),
-		BarkCall:     envOr("BARK_CALL", "1"),
-		BarkIcon:     envOr("BARK_ICON", "https://cdn-icons-png.flaticon.com/512/741/741407.png"),
-		PhoneNumber:  strings.TrimSpace(os.Getenv("PHONE_NUMBER")),
-		PublicURL:    strings.TrimRight(strings.TrimSpace(os.Getenv("PUBLIC_URL")), "/"),
-		DelaySeconds: delay,
-	}
 }
 
 // WGS-84 to GCJ-02 (China Mars coordinate system)
@@ -134,14 +252,20 @@ func makeLocation(c *Coord, withTS bool) *Location {
 	return loc
 }
 
+func isHTTPS(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	proto := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0])
+	return strings.EqualFold(proto, "https")
+}
+
 func requestOrigin(r *http.Request, publicURL string) string {
 	if publicURL != "" {
 		return publicURL
 	}
 	scheme := "http"
-	if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" {
-		scheme = strings.TrimSpace(strings.Split(proto, ",")[0])
-	} else if r.TLS != nil {
+	if isHTTPS(r) {
 		scheme = "https"
 	}
 	host := r.Host
@@ -151,9 +275,10 @@ func requestOrigin(r *http.Request, publicURL string) string {
 	return scheme + "://" + host
 }
 
-func sendBark(client *http.Client, cfg Config, title, body, targetURL string) error {
-	if len(cfg.BarkURLs) == 0 {
-		return errors.New("BARK_URL is not configured")
+func sendBark(client *http.Client, cfg Settings, title, body, targetURL string) error {
+	endpoints := cfg.barkEndpoints()
+	if len(endpoints) == 0 {
+		return errors.New("Bark 地址未配置，请先在 /admin 后台设置")
 	}
 	form := url.Values{
 		"title": {title},
@@ -169,8 +294,8 @@ func sendBark(client *http.Client, cfg Config, title, body, targetURL string) er
 	if cfg.BarkSound != "" {
 		form.Set("sound", cfg.BarkSound)
 	}
-	if cfg.BarkCall != "" && cfg.BarkCall != "0" {
-		form.Set("call", cfg.BarkCall)
+	if cfg.BarkCall {
+		form.Set("call", "1")
 	}
 	if cfg.BarkIcon != "" {
 		form.Set("icon", cfg.BarkIcon)
@@ -178,7 +303,7 @@ func sendBark(client *http.Client, cfg Config, title, body, targetURL string) er
 
 	var lastErr error
 	sent := 0
-	for _, endpoint := range cfg.BarkURLs {
+	for _, endpoint := range endpoints {
 		resp, err := client.PostForm(endpoint, form)
 		if err != nil {
 			lastErr = err
@@ -205,7 +330,13 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func main() {
-	cfg := loadConfig()
+	listenAddr := envOr("LISTEN_ADDR", "0.0.0.0")
+	listenPort := envOr("LISTEN_PORT", "8080")
+	adminPassword := os.Getenv("ADMIN_PASSWORD")
+	dataDir := envOr("DATA_DIR", "./data")
+
+	store := newSettingsStore(dataDir)
+	sessions := newSessionStore()
 	state := &State{}
 	httpClient := &http.Client{Timeout: 10 * time.Second}
 
@@ -213,6 +344,21 @@ func main() {
 	ownerHTML, err := webFS.ReadFile("web/owner.html")
 	if err != nil {
 		log.Fatal(err)
+	}
+	adminHTML, err := webFS.ReadFile("web/admin.html")
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	requireAdmin := func(next http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			c, err := r.Cookie(cookieName)
+			if err != nil || !sessions.Valid(c.Value) {
+				writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "error": "未登录或登录已过期"})
+				return
+			}
+			next(w, r)
+		}
 	}
 
 	mux := http.NewServeMux()
@@ -227,17 +373,105 @@ func main() {
 		_, _ = w.Write(ownerHTML)
 	})
 
+	mux.HandleFunc("GET /admin", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write(adminHTML)
+	})
+
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
 			http.NotFound(w, r)
 			return
 		}
+		cfg := store.Get()
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_ = indexTpl.Execute(w, map[string]any{
 			"Phone":        cfg.PhoneNumber,
 			"DelaySeconds": cfg.DelaySeconds,
 		})
 	})
+
+	mux.HandleFunc("POST /api/admin/login", func(w http.ResponseWriter, r *http.Request) {
+		if adminPassword == "" {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"success": false, "error": "服务端未配置 ADMIN_PASSWORD"})
+			return
+		}
+		var req struct {
+			Password string `json:"password"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "error": "invalid json"})
+			return
+		}
+		if subtle.ConstantTimeCompare([]byte(req.Password), []byte(adminPassword)) != 1 {
+			time.Sleep(300 * time.Millisecond)
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "error": "密码错误"})
+			return
+		}
+		tok, err := sessions.Create()
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "error": "session error"})
+			return
+		}
+		http.SetCookie(w, &http.Cookie{
+			Name:     cookieName,
+			Value:    tok,
+			Path:     "/",
+			HttpOnly: true,
+			SameSite: http.SameSiteStrictMode,
+			Secure:   isHTTPS(r),
+			MaxAge:   int(sessionTTL.Seconds()),
+		})
+		writeJSON(w, http.StatusOK, map[string]any{"success": true})
+	})
+
+	mux.HandleFunc("POST /api/admin/logout", func(w http.ResponseWriter, r *http.Request) {
+		if c, err := r.Cookie(cookieName); err == nil {
+			sessions.Delete(c.Value)
+		}
+		http.SetCookie(w, &http.Cookie{
+			Name:     cookieName,
+			Value:    "",
+			Path:     "/",
+			HttpOnly: true,
+			SameSite: http.SameSiteStrictMode,
+			Secure:   isHTTPS(r),
+			MaxAge:   -1,
+		})
+		writeJSON(w, http.StatusOK, map[string]any{"success": true})
+	})
+
+	mux.HandleFunc("GET /api/admin/config", requireAdmin(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, store.Get())
+	}))
+
+	mux.HandleFunc("POST /api/admin/config", requireAdmin(func(w http.ResponseWriter, r *http.Request) {
+		s := defaultSettings()
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16384)).Decode(&s); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "error": "invalid json"})
+			return
+		}
+		if err := store.Save(s); err != nil {
+			log.Printf("save config error: %v", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "error": "保存配置失败: " + err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"success": true, "config": store.Get()})
+	}))
+
+	mux.HandleFunc("POST /api/admin/test-bark", requireAdmin(func(w http.ResponseWriter, r *http.Request) {
+		cfg := store.Get()
+		var req Settings
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16384)).Decode(&req); err == nil {
+			cfg = normalizeSettings(req)
+		}
+		confirmURL := requestOrigin(r, cfg.PublicURL) + "/owner-confirm"
+		if err := sendBark(httpClient, cfg, "挪车测试通知", "✅ Bark 推送配置正常，点击可打开车主确认页", confirmURL); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"success": true})
+	}))
 
 	mux.HandleFunc("POST /api/notify", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -254,6 +488,7 @@ func main() {
 			msg = "车旁有人等待"
 		}
 
+		cfg := store.Get()
 		now := time.Now()
 		var loc *Location
 		body := "🚗 挪车请求\n💬 留言: " + msg
@@ -287,6 +522,7 @@ func main() {
 			}
 		}
 
+		cfg = store.Get()
 		confirmURL := requestOrigin(r, cfg.PublicURL) + "/owner-confirm"
 		if err := sendBark(httpClient, cfg, "挪车请求", body, confirmURL); err != nil {
 			log.Printf("bark error: %v", err)
@@ -359,11 +595,15 @@ func main() {
 		})
 	})
 
+	addr := net.JoinHostPort(listenAddr, listenPort)
 	srv := &http.Server{
-		Addr:              ":" + cfg.Port,
+		Addr:              addr,
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	log.Printf("self-movecar listening on :%s (bark endpoints: %d)", cfg.Port, len(cfg.BarkURLs))
+	if adminPassword == "" {
+		log.Printf("warn: ADMIN_PASSWORD is empty; /admin login will be disabled")
+	}
+	log.Printf("self-movecar listening on %s (data: %s, bark endpoints: %d)", addr, dataDir, len(store.Get().barkEndpoints()))
 	log.Fatal(srv.ListenAndServe())
 }
