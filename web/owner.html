@@ -103,24 +103,9 @@
     async function confirmMove() {
       const btn = document.getElementById('confirmBtn');
       btn.disabled = true;
-      btn.textContent = '📍 获取位置中...';
-      if (!('geolocation' in navigator)) return doConfirm(null);
-      navigator.geolocation.getCurrentPosition(
-        pos => doConfirm({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
-        () => doConfirm(null),
-        { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
-      );
-    }
-
-    async function doConfirm(ownerLocation) {
-      const btn = document.getElementById('confirmBtn');
       btn.textContent = '⏳ 确认中...';
       try {
-        const res = await fetch('/api/owner-confirm', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ location: ownerLocation })
-        });
+        const res = await fetch('/api/owner-confirm', { method: 'POST' });
         if (!res.ok) throw new Error();
         btn.textContent = '✅ 已确认';
         document.getElementById('doneMsg').classList.add('show');

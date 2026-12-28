@@ -24,6 +24,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	qrcode "github.com/skip2/go-qrcode"
 )
 
 //go:embed web/*.html
@@ -231,11 +233,10 @@ type Coord struct {
 }
 
 type Location struct {
-	Lat       float64 `json:"lat"`
-	Lng       float64 `json:"lng"`
-	AmapURL   string  `json:"amapUrl"`
-	AppleURL  string  `json:"appleUrl"`
-	Timestamp int64   `json:"timestamp,omitempty"`
+	Lat      float64 `json:"lat"`
+	Lng      float64 `json:"lng"`
+	AmapURL  string  `json:"amapUrl"`
+	AppleURL string  `json:"appleUrl"`
 }
 
 type State struct {
@@ -245,8 +246,6 @@ type State struct {
 	requesterLoc    *Location
 	requesterLocExp time.Time
 	requesterMsg    string
-	ownerLoc        *Location
-	ownerLocExp     time.Time
 }
 
 func envOr(key, fallback string) string {
@@ -281,18 +280,14 @@ func wgs84ToGcj02(lat, lng float64) (float64, float64) {
 	return lat + dLat, lng + dLng
 }
 
-func makeLocation(c *Coord, withTS bool) *Location {
+func makeLocation(c *Coord) *Location {
 	gLat, gLng := wgs84ToGcj02(c.Lat, c.Lng)
-	loc := &Location{
+	return &Location{
 		Lat:      c.Lat,
 		Lng:      c.Lng,
 		AmapURL:  fmt.Sprintf("https://uri.amap.com/marker?position=%f,%f&name=位置", gLng, gLat),
 		AppleURL: fmt.Sprintf("https://maps.apple.com/?ll=%f,%f&q=位置", gLat, gLng),
 	}
-	if withTS {
-		loc.Timestamp = time.Now().UnixMilli()
-	}
-	return loc
 }
 
 func isHTTPS(r *http.Request) bool {
@@ -603,6 +598,18 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]any{"success": true})
 	}))
 
+	mux.HandleFunc("GET /api/admin/qrcode", requireAdmin(func(w http.ResponseWriter, r *http.Request) {
+		target := requestOrigin(r, store.Get().PublicURL) + "/"
+		png, err := qrcode.Encode(target, qrcode.Medium, 512)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(png)
+	}))
+
 	mux.HandleFunc("POST /api/notify", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Message  string `json:"message"`
@@ -623,7 +630,7 @@ func main() {
 		var loc *Location
 		body := "🚗 挪车请求\n💬 留言: " + msg
 		if req.Location != nil && (req.Location.Lat != 0 || req.Location.Lng != 0) {
-			loc = makeLocation(req.Location, false)
+			loc = makeLocation(req.Location)
 			body += "\n📍 已附带位置信息，点击查看"
 		} else {
 			body += "\n⚠️ 未提供位置信息"
@@ -633,7 +640,6 @@ func main() {
 		state.status = "waiting"
 		state.statusExp = now.Add(statusTTL)
 		state.requesterMsg = msg
-		state.ownerLoc = nil
 		if loc != nil {
 			state.requesterLoc = loc
 			state.requesterLocExp = now.Add(locTTL)
@@ -687,20 +693,10 @@ func main() {
 		writeJSON(w, http.StatusOK, resp)
 	})
 
-	mux.HandleFunc("POST /api/owner-confirm", func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Location *Coord `json:"location"`
-		}
-		_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req)
-
-		now := time.Now()
+	mux.HandleFunc("POST /api/owner-confirm", func(w http.ResponseWriter, _ *http.Request) {
 		state.mu.Lock()
-		if req.Location != nil && (req.Location.Lat != 0 || req.Location.Lng != 0) {
-			state.ownerLoc = makeLocation(req.Location, true)
-			state.ownerLocExp = now.Add(locTTL)
-		}
 		state.status = "confirmed"
-		state.statusExp = now.Add(statusTTL)
+		state.statusExp = time.Now().Add(statusTTL)
 		state.mu.Unlock()
 
 		writeJSON(w, http.StatusOK, map[string]any{"success": true})
@@ -713,16 +709,9 @@ func main() {
 		if state.status != "" && now.Before(state.statusExp) {
 			status = state.status
 		}
-		var ownerLoc *Location
-		if state.ownerLoc != nil && now.Before(state.ownerLocExp) {
-			ownerLoc = state.ownerLoc
-		}
 		state.mu.RUnlock()
 
-		writeJSON(w, http.StatusOK, map[string]any{
-			"status":        status,
-			"ownerLocation": ownerLoc,
-		})
+		writeJSON(w, http.StatusOK, map[string]any{"status": status})
 	})
 
 	addr := net.JoinHostPort(listenAddr, listenPort)

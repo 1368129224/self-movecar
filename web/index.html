@@ -157,11 +157,7 @@
     <div id="ownerFeedback" class="card owner-card hidden">
       <div style="font-size:52px">🎉</div>
       <h3>车主已收到通知</h3>
-      <p>正在赶来，点击查看车主位置</p>
-      <div id="ownerMapLinks" class="map-links" style="display:none">
-        <a id="ownerAmapLink" href="#" class="map-btn amap">🗺️ 高德地图</a>
-        <a id="ownerAppleLink" href="#" class="map-btn apple">🍎 Apple Maps</a>
-      </div>
+      <p>正在赶来，请稍候</p>
     </div>
 
     <div class="card action-card">
@@ -260,11 +256,6 @@
           const data = await (await fetch('/api/check-status')).json();
           if (data.status === 'confirmed') {
             document.getElementById('ownerFeedback').classList.remove('hidden');
-            if (data.ownerLocation && data.ownerLocation.amapUrl) {
-              document.getElementById('ownerMapLinks').style.display = 'flex';
-              document.getElementById('ownerAmapLink').href = data.ownerLocation.amapUrl;
-              document.getElementById('ownerAppleLink').href = data.ownerLocation.appleUrl;
-            }
             clearInterval(checkTimer);
             if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
           }
