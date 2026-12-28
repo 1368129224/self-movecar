@@ -1,9 +1,13 @@
 package main
 
 import (
+	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
 	"crypto/subtle"
 	"embed"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -33,25 +37,31 @@ const (
 )
 
 type Settings struct {
-	BarkURL      string `json:"barkUrl"`
-	PublicURL    string `json:"publicUrl"`
-	PhoneNumber  string `json:"phoneNumber"`
-	DelaySeconds int    `json:"delaySeconds"`
-	BarkGroup    string `json:"barkGroup"`
-	BarkLevel    string `json:"barkLevel"`
-	BarkSound    string `json:"barkSound"`
-	BarkCall     bool   `json:"barkCall"`
-	BarkIcon     string `json:"barkIcon"`
+	BarkURL          string `json:"barkUrl"`
+	PublicURL        string `json:"publicUrl"`
+	PhoneNumber      string `json:"phoneNumber"`
+	DelaySeconds     int    `json:"delaySeconds"`
+	BarkGroup        string `json:"barkGroup"`
+	BarkLevel        string `json:"barkLevel"`
+	BarkSound        string `json:"barkSound"`
+	BarkCall         bool   `json:"barkCall"`
+	BarkIcon         string `json:"barkIcon"`
+	BarkEncAlgorithm string `json:"barkEncAlgorithm"`
+	BarkEncMode      string `json:"barkEncMode"`
+	BarkEncKey       string `json:"barkEncKey"`
+	BarkEncIV        string `json:"barkEncIV"`
 }
 
 func defaultSettings() Settings {
 	return Settings{
-		DelaySeconds: 30,
-		BarkGroup:    "MoveCar",
-		BarkLevel:    "critical",
-		BarkSound:    "minuet",
-		BarkCall:     true,
-		BarkIcon:     "https://cdn-icons-png.flaticon.com/512/741/741407.png",
+		DelaySeconds:     30,
+		BarkGroup:        "MoveCar",
+		BarkLevel:        "critical",
+		BarkSound:        "minuet",
+		BarkCall:         true,
+		BarkIcon:         "https://cdn-icons-png.flaticon.com/512/741/741407.png",
+		BarkEncAlgorithm: "AES128",
+		BarkEncMode:      "CBC",
 	}
 }
 
@@ -62,6 +72,8 @@ func normalizeSettings(s Settings) Settings {
 	s.BarkGroup = strings.TrimSpace(s.BarkGroup)
 	s.BarkSound = strings.TrimSpace(s.BarkSound)
 	s.BarkIcon = strings.TrimSpace(s.BarkIcon)
+	s.BarkEncKey = strings.TrimSpace(s.BarkEncKey)
+	s.BarkEncIV = strings.TrimSpace(s.BarkEncIV)
 	if s.DelaySeconds < 0 {
 		s.DelaySeconds = 0
 	}
@@ -71,7 +83,38 @@ func normalizeSettings(s Settings) Settings {
 	default:
 		s.BarkLevel = "critical"
 	}
+	switch strings.ToUpper(strings.TrimSpace(s.BarkEncAlgorithm)) {
+	case "AES128", "AES192", "AES256":
+		s.BarkEncAlgorithm = strings.ToUpper(strings.TrimSpace(s.BarkEncAlgorithm))
+	default:
+		s.BarkEncAlgorithm = "AES128"
+	}
+	switch strings.ToUpper(strings.TrimSpace(s.BarkEncMode)) {
+	case "CBC", "ECB", "GCM":
+		s.BarkEncMode = strings.ToUpper(strings.TrimSpace(s.BarkEncMode))
+	default:
+		s.BarkEncMode = "CBC"
+	}
 	return s
+}
+
+func validateBarkEncryption(s Settings) error {
+	if s.BarkEncKey == "" {
+		return nil
+	}
+	needKey := map[string]int{"AES128": 16, "AES192": 24, "AES256": 32}[s.BarkEncAlgorithm]
+	if len(s.BarkEncKey) != needKey {
+		return fmt.Errorf("%s 密钥长度必须为 %d 字节（当前 %d）", s.BarkEncAlgorithm, needKey, len(s.BarkEncKey))
+	}
+	if s.BarkEncIV != "" {
+		if s.BarkEncMode == "CBC" && len(s.BarkEncIV) != 16 {
+			return fmt.Errorf("CBC 模式 IV 长度必须为 16 字节（当前 %d）", len(s.BarkEncIV))
+		}
+		if s.BarkEncMode == "GCM" && len(s.BarkEncIV) != 12 {
+			return fmt.Errorf("GCM 模式 IV 长度必须为 12 字节（当前 %d）", len(s.BarkEncIV))
+		}
+	}
+	return nil
 }
 
 func (s Settings) barkEndpoints() []string {
@@ -275,30 +318,112 @@ func requestOrigin(r *http.Request, publicURL string) string {
 	return scheme + "://" + host
 }
 
+func pkcs7Pad(data []byte, blockSize int) []byte {
+	pad := blockSize - len(data)%blockSize
+	return append(data, bytes.Repeat([]byte{byte(pad)}, pad)...)
+}
+
+func randomASCII(n int) (string, error) {
+	const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	buf := make([]byte, n)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	for i, b := range buf {
+		buf[i] = chars[int(b)%len(chars)]
+	}
+	return string(buf), nil
+}
+
+func encryptBarkPayload(cfg Settings, plaintext []byte) (ciphertext string, iv string, err error) {
+	if err = validateBarkEncryption(cfg); err != nil {
+		return "", "", err
+	}
+	block, err := aes.NewCipher([]byte(cfg.BarkEncKey))
+	if err != nil {
+		return "", "", err
+	}
+	switch cfg.BarkEncMode {
+	case "CBC":
+		iv = cfg.BarkEncIV
+		if iv == "" {
+			if iv, err = randomASCII(aes.BlockSize); err != nil {
+				return "", "", err
+			}
+		}
+		padded := pkcs7Pad(plaintext, aes.BlockSize)
+		out := make([]byte, len(padded))
+		cipher.NewCBCEncrypter(block, []byte(iv)).CryptBlocks(out, padded)
+		return base64.StdEncoding.EncodeToString(out), iv, nil
+	case "ECB":
+		padded := pkcs7Pad(plaintext, aes.BlockSize)
+		out := make([]byte, len(padded))
+		for i := 0; i < len(padded); i += aes.BlockSize {
+			block.Encrypt(out[i:i+aes.BlockSize], padded[i:i+aes.BlockSize])
+		}
+		return base64.StdEncoding.EncodeToString(out), "", nil
+	case "GCM":
+		iv = cfg.BarkEncIV
+		if iv == "" {
+			if iv, err = randomASCII(12); err != nil {
+				return "", "", err
+			}
+		}
+		gcm, err := cipher.NewGCM(block)
+		if err != nil {
+			return "", "", err
+		}
+		out := gcm.Seal(nil, []byte(iv), plaintext, nil)
+		return base64.StdEncoding.EncodeToString(out), iv, nil
+	default:
+		return "", "", fmt.Errorf("不支持的加密模式: %s", cfg.BarkEncMode)
+	}
+}
+
 func sendBark(client *http.Client, cfg Settings, title, body, targetURL string) error {
 	endpoints := cfg.barkEndpoints()
 	if len(endpoints) == 0 {
 		return errors.New("Bark 地址未配置，请先在 /admin 后台设置")
 	}
-	form := url.Values{
-		"title": {title},
-		"body":  {body},
-		"url":   {targetURL},
+	payload := map[string]string{
+		"title": title,
+		"body":  body,
+		"url":   targetURL,
 	}
 	if cfg.BarkGroup != "" {
-		form.Set("group", cfg.BarkGroup)
+		payload["group"] = cfg.BarkGroup
 	}
 	if cfg.BarkLevel != "" {
-		form.Set("level", cfg.BarkLevel)
+		payload["level"] = cfg.BarkLevel
 	}
 	if cfg.BarkSound != "" {
-		form.Set("sound", cfg.BarkSound)
+		payload["sound"] = cfg.BarkSound
 	}
 	if cfg.BarkCall {
-		form.Set("call", "1")
+		payload["call"] = "1"
 	}
 	if cfg.BarkIcon != "" {
-		form.Set("icon", cfg.BarkIcon)
+		payload["icon"] = cfg.BarkIcon
+	}
+
+	form := url.Values{}
+	if cfg.BarkEncKey != "" {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		ct, iv, err := encryptBarkPayload(cfg, raw)
+		if err != nil {
+			return err
+		}
+		form.Set("ciphertext", ct)
+		if iv != "" {
+			form.Set("iv", iv)
+		}
+	} else {
+		for k, v := range payload {
+			form.Set(k, v)
+		}
 	}
 
 	var lastErr error
@@ -449,6 +574,11 @@ func main() {
 		s := defaultSettings()
 		if err := json.NewDecoder(io.LimitReader(r.Body, 16384)).Decode(&s); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "error": "invalid json"})
+			return
+		}
+		s = normalizeSettings(s)
+		if err := validateBarkEncryption(s); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "error": err.Error()})
 			return
 		}
 		if err := store.Save(s); err != nil {

@@ -140,6 +140,40 @@
           <span>开启持续响铃（call=1）</span>
         </label>
 
+        <div style="margin:14px 0 10px;padding-top:14px;border-top:1px solid #e2e8f0;font-size:13px;font-weight:700;color:#334155">
+          🔒 Bark 推送加密（留空 Key 即不启用，Padding 默认 PKCS7）
+        </div>
+
+        <div class="row">
+          <div class="field">
+            <label for="barkEncAlgorithm">加密算法</label>
+            <select id="barkEncAlgorithm">
+              <option value="AES128">AES128（默认，16 字节 Key）</option>
+              <option value="AES192">AES192（24 字节 Key）</option>
+              <option value="AES256">AES256（32 字节 Key）</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="barkEncMode">加密模式</label>
+            <select id="barkEncMode">
+              <option value="CBC">CBC（默认，16 字节 IV）</option>
+              <option value="ECB">ECB（无 IV）</option>
+              <option value="GCM">GCM（12 字节 IV）</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="row">
+          <div class="field">
+            <label for="barkEncKey">加密 Key（可选）</label>
+            <input id="barkEncKey" type="text" autocomplete="off" placeholder="留空表示不加密">
+          </div>
+          <div class="field">
+            <label for="barkEncIV">加密 IV（可选）</label>
+            <input id="barkEncIV" type="text" autocomplete="off" placeholder="留空时每次随机生成">
+          </div>
+        </div>
+
         <div class="actions">
           <button id="saveBtn" class="btn btn-primary" type="submit">💾 保存配置</button>
           <button id="testBtn" class="btn btn-test" type="button" onclick="testBark()">🔔 测试 Bark</button>
@@ -173,7 +207,11 @@
         barkLevel: $('barkLevel').value,
         barkSound: $('barkSound').value.trim(),
         barkIcon: $('barkIcon').value.trim(),
-        barkCall: $('barkCall').checked
+        barkCall: $('barkCall').checked,
+        barkEncAlgorithm: $('barkEncAlgorithm').value,
+        barkEncMode: $('barkEncMode').value,
+        barkEncKey: $('barkEncKey').value.trim(),
+        barkEncIV: $('barkEncIV').value.trim()
       };
     }
 
@@ -187,6 +225,10 @@
       $('barkSound').value = c.barkSound || '';
       $('barkIcon').value = c.barkIcon || '';
       $('barkCall').checked = !!c.barkCall;
+      $('barkEncAlgorithm').value = c.barkEncAlgorithm || 'AES128';
+      $('barkEncMode').value = c.barkEncMode || 'CBC';
+      $('barkEncKey').value = c.barkEncKey || '';
+      $('barkEncIV').value = c.barkEncIV || '';
     }
 
     async function loadConfig() {
