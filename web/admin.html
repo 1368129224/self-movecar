@@ -119,9 +119,9 @@
         </div>
 
         <div class="field">
-          <label for="publicUrl">公网访问地址（可选）</label>
-          <input id="publicUrl" type="url" placeholder="https://car.example.com">
-          <small>用于生成 Bark 点击跳转的车主确认链接；留空则自动根据请求头推导</small>
+          <label for="publicUrl">公网访问地址（必填）</label>
+          <input id="publicUrl" type="url" placeholder="https://car.example.com" required>
+          <small style="color:#b45309">⚠️ 用于生成挪车二维码及 Bark 跳转链接；地址改变会导致二维码发生变化（已打印的挪车码将失效），请勿轻易修改</small>
         </div>
 
         <div class="row">
@@ -489,7 +489,12 @@
     }
 
     function openQR() {
-      const target = (savedPublicUrl ? savedPublicUrl.replace(/\/+$/, '') : location.origin) + '/';
+      if (!savedPublicUrl) {
+        toast('⚠️ 请先填写并保存公网访问地址');
+        $('publicUrl').focus();
+        return;
+      }
+      const target = savedPublicUrl.replace(/\/+$/, '') + '/';
       $('qrUrl').textContent = target;
       buildQRTabs();
       $('qrModal').classList.add('show');

@@ -572,6 +572,10 @@ func main() {
 			return
 		}
 		s = normalizeSettings(s)
+		if u, err := url.Parse(s.PublicURL); s.PublicURL == "" || err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "error": "请填写有效的公网访问地址（需以 http:// 或 https:// 开头）"})
+			return
+		}
 		if err := validateBarkEncryption(s); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "error": err.Error()})
 			return
@@ -598,9 +602,13 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]any{"success": true})
 	}))
 
-	mux.HandleFunc("GET /api/admin/qrcode", requireAdmin(func(w http.ResponseWriter, r *http.Request) {
-		target := requestOrigin(r, store.Get().PublicURL) + "/"
-		png, err := qrcode.Encode(target, qrcode.Medium, 512)
+	mux.HandleFunc("GET /api/admin/qrcode", requireAdmin(func(w http.ResponseWriter, _ *http.Request) {
+		pub := store.Get().PublicURL
+		if pub == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "error": "请先在后台填写并保存公网访问地址"})
+			return
+		}
+		png, err := qrcode.Encode(pub+"/", qrcode.Medium, 512)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "error": err.Error()})
 			return
