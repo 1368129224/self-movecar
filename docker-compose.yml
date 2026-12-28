@@ -1,0 +1,27 @@
+services:
+  movecar:
+    build: .
+    container_name: self-movecar
+    restart: unless-stopped
+    ports:
+      - "${HOST_PORT:-8080}:8080"
+    environment:
+      PORT: "8080"
+      # 必填：Bark 推送地址，支持多个地址用英文逗号分隔
+      BARK_URL: "${BARK_URL}"
+      # 可选：反代后的公网访问地址（如 https://car.example.com），留空则自动根据请求头推导
+      PUBLIC_URL: "${PUBLIC_URL:-}"
+      # 可选：备用联系电话，留空则不显示拨号按钮
+      PHONE_NUMBER: "${PHONE_NUMBER:-}"
+      # 可选：无位置时延迟发送秒数（默认 30）
+      DELAY_SECONDS: "${DELAY_SECONDS:-30}"
+      # 可选：Bark 推送参数
+      BARK_GROUP: "${BARK_GROUP:-MoveCar}"
+      BARK_LEVEL: "${BARK_LEVEL:-critical}"
+      BARK_SOUND: "${BARK_SOUND:-minuet}"
+      BARK_CALL: "${BARK_CALL:-1}"
+      BARK_ICON: "${BARK_ICON:-}"
+    deploy:
+      resources:
+        limits:
+          memory: 32M
