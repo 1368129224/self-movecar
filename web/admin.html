@@ -45,8 +45,22 @@
     .btn-primary { background: linear-gradient(135deg, #0284c7, #0ea5e9); }
     .btn-test { background: linear-gradient(135deg, #10b981, #059669); }
     .btn-ghost { flex: 0 0 auto; min-width: auto; background: #f1f5f9; color: #475569; padding: 8px 14px; font-size: 13px; }
-    .links { margin-top: 16px; padding-top: 14px; border-top: 1px solid #e2e8f0; display: flex; gap: 14px; font-size: 13px; }
-    .links a { color: #0284c7; text-decoration: none; font-weight: 600; }
+    .links { margin-top: 16px; padding-top: 14px; border-top: 1px solid #e2e8f0; display: flex; gap: 14px; flex-wrap: wrap; font-size: 13px; }
+    .links a, .links button { background: none; border: none; padding: 0; font: inherit; color: #0284c7; text-decoration: none; font-weight: 600; cursor: pointer; }
+    .modal-overlay {
+      position: fixed; inset: 0; background: rgba(15,23,42,.55); z-index: 200; padding: 20px;
+      display: flex; align-items: center; justify-content: center;
+      opacity: 0; visibility: hidden; transition: all .2s;
+    }
+    .modal-overlay.show { opacity: 1; visibility: visible; }
+    .modal-box {
+      background: #fff; border-radius: 20px; padding: 24px; width: 100%; max-width: 340px;
+      text-align: center; box-shadow: 0 20px 50px rgba(15,23,42,.35);
+    }
+    .modal-box h3 { font-size: 17px; color: #0f172a; margin-bottom: 6px; }
+    .modal-box .qr-url { font-size: 12px; color: #64748b; word-break: break-all; margin-bottom: 14px; }
+    .modal-box img { width: 220px; height: 220px; border-radius: 14px; border: 1px solid #e2e8f0; padding: 8px; background: #fff; }
+    .modal-actions { display: flex; gap: 10px; margin-top: 16px; }
     .toast {
       position: fixed; top: 18px; left: 50%; z-index: 100;
       transform: translateX(-50%) translateY(-90px); opacity: 0; transition: all .3s;
@@ -183,15 +197,19 @@
       <div class="links">
         <a href="/" target="_blank">🚗 打开挪车页</a>
         <a href="/owner-confirm" target="_blank">👋 预览车主确认页</a>
+        <button type="button" onclick="openQR()">📱 查看挪车二维码</button>
       </div>
+    </div>
+  </div>
 
-      <div style="margin-top:18px;padding-top:16px;border-top:1px solid #e2e8f0;text-align:center">
-        <div style="font-size:14px;font-weight:700;color:#0f172a;margin-bottom:6px">📱 当前挪车二维码</div>
-        <div id="qrUrl" style="font-size:12px;color:#64748b;word-break:break-all;margin-bottom:12px"></div>
-        <img id="qrImg" alt="挪车二维码" style="width:220px;height:220px;border-radius:14px;border:1px solid #e2e8f0;padding:8px;background:#fff">
-        <div style="margin-top:10px">
-          <a id="qrDownload" href="/api/admin/qrcode" download="movecar-qrcode.png" class="btn btn-ghost" style="display:inline-block;text-decoration:none">⬇️ 下载高清二维码 PNG</a>
-        </div>
+  <div id="qrModal" class="modal-overlay" onclick="if(event.target===this)closeQR()">
+    <div class="modal-box">
+      <h3>📱 当前挪车二维码</h3>
+      <div id="qrUrl" class="qr-url"></div>
+      <img id="qrImg" alt="挪车二维码">
+      <div class="modal-actions">
+        <a id="qrDownload" href="/api/admin/qrcode" download="movecar-qrcode.png" class="btn btn-primary" style="text-decoration:none;font-size:14px;padding:11px">⬇️ 下载 PNG</a>
+        <button type="button" class="btn btn-ghost" style="flex:1;padding:11px;font-size:14px" onclick="closeQR()">关闭</button>
       </div>
     </div>
   </div>
@@ -240,13 +258,24 @@
       $('barkEncIV').value = c.barkEncIV || '';
     }
 
-    function refreshQR(publicUrl) {
-      const target = (publicUrl ? publicUrl.replace(/\/+$/, '') : location.origin) + '/';
+    let savedPublicUrl = '';
+
+    function openQR() {
+      const target = (savedPublicUrl ? savedPublicUrl.replace(/\/+$/, '') : location.origin) + '/';
       $('qrUrl').textContent = target;
       const src = '/api/admin/qrcode?t=' + Date.now();
       $('qrImg').src = src;
       $('qrDownload').href = src;
+      $('qrModal').classList.add('show');
     }
+
+    function closeQR() {
+      $('qrModal').classList.remove('show');
+    }
+
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape') closeQR();
+    });
 
     async function loadConfig() {
       const res = await fetch('/api/admin/config');
@@ -258,8 +287,8 @@
       }
       if (!res.ok) return toast('❌ 加载配置失败');
       const cfg = await res.json();
+      savedPublicUrl = cfg.publicUrl || '';
       fillForm(cfg);
-      refreshQR(cfg.publicUrl);
       $('loginCard').classList.add('hidden');
       $('cfgCard').classList.remove('hidden');
     }
@@ -302,8 +331,8 @@
         });
         const data = await res.json();
         if (!res.ok) return toast('❌ ' + (data.error || '保存失败'));
+        savedPublicUrl = data.config.publicUrl || '';
         fillForm(data.config);
-        refreshQR(data.config.publicUrl);
         toast('✅ 配置已保存并生效');
       } catch {
         toast('❌ 网络错误');
