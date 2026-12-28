@@ -1,6 +1,6 @@
 # self-movecar
 
-参考 [lesnolie/movecar](https://github.com/lesnolie/movecar) 实现的超轻量自托管挪车通知系统。
+超轻量自托管挪车通知系统。
 
 - 单文件 Go 标准库（零第三方依赖），静态编译打包至 `scratch` 镜像（约 10 MB），运行时内存约 2~6 MB。
 - 使用 `docker compose` 一键部署，无需数据库或 Redis。
